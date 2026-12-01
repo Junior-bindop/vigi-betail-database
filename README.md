@@ -9,13 +9,11 @@ Projet IFT533 — P03 : suivi des animaux et de leurs déplacements pour la surv
 
 ## Requêtes fonctionnelles
 
-Le plan de travail fourni ne contient pas les énoncés Q3 à Q5 du sujet original. Ils sont donc à recopier depuis ce sujet avant de figer le Jalon 1.
-
 - Q1 : lister les animaux passés par un marché donné (exemple du plan : M01).
 - Q2 : retrouver les animaux exposés à un animal malade via les marchés fréquentés.
-- Q3 : à reprendre du sujet original.
-- Q4 : à reprendre du sujet original.
-- Q5 : à reprendre du sujet original.
+- Q3 : lister les mouvements d’un animal.
+- Q4 : retrouver les animaux exposés à un animal malade via les marchés fréquentés.
+- Q5 : compter les visites d’un marché sur une période donnée.
 - Q6 : lister les animaux d’un éleveur.
 - Q7 : compter les animaux par éleveur.
 - Q8 : compter les mouvements par marché.
