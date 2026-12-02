@@ -66,4 +66,4 @@ Sous PowerShell, le script `scripts/mongo_failover.ps1` localise automatiquement
 
 ## Modèles
 
-Voir [docs/modele/mongodb.md](docs/modele/mongodb.md). Le modèle Neo4j et le worker de synchronisation sont à compléter par le membre 2.
+Voir [docs/modele/mongodb.md](docs/modele/mongodb.md) et [docs/modele/neo4j.md](docs/modele/neo4j.md). Les requêtes Cypher, le générateur et le worker du membre 2 sont dans `scripts/queries.cypher`, `data/generate.py` et `src/worker.py`. Leur intégration avec l’API MongoDB/outbox et leur validation restent à finaliser.
