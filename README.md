@@ -4,7 +4,7 @@ Projet IFT533 — P03 : suivi des animaux et de leurs déplacements pour la surv
 
 ## Auteurs
 
-- Membre 1 : à renseigner
+- Membre 1 : Junior-bindop
 - Membre 2 : à renseigner
 
 ## Requêtes fonctionnelles
@@ -61,6 +61,8 @@ Exemple de corps pour `POST /mouvements` :
 Après l’import des données, exécuter `mongosh "mongodb://localhost:27017/?directConnection=true" vigi_betail scripts/mongo_analytics.js` pour afficher les statistiques `explain` avant/après indexation et l’agrégation Q7. Les résultats dépendent du jeu de données chargé.
 
 Pour l’expérience de panne demandée, garder l’API active, exécuter `docker stop mongo2`, vérifier les requêtes, puis redémarrer le nœud avec `docker start mongo2`. Cette expérience teste la perte d’un secondaire; pour tester l’élection d’un nouveau primaire, arrêter le primaire courant au lieu de supposer que `mongo2` est primaire.
+
+Sous PowerShell, le script `scripts/mongo_failover.ps1` localise automatiquement un nœud secondaire, l’arrête, affiche `rs.status()` pendant la panne, puis le redémarre.
 
 ## Modèles
 

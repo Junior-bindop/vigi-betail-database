@@ -53,6 +53,15 @@ def test_get_animal_returns_record():
         app.dependency_overrides.clear()
 
 
+def test_get_animal_returns_404_when_missing():
+    client, _database = make_client()
+    try:
+        response = client.get("/animaux/INEXISTANT")
+        assert response.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_movement_idempotency_returns_existing_event():
     client, database = make_client()
     body = {
