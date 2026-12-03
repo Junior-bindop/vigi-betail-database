@@ -29,7 +29,7 @@ def make_pdf(path: Path) -> None:
         "de l'API et des preuves de disponibilite et de performance.",
         "",
         "Modele MongoDB",
-        "Collections : animaux, eleveurs et outbox.",
+        "Collections : animaux, eleveurs, marches, mouvements et outbox.",
         "Les identifiants fonctionnels permettent la relation avec Neo4j.",
         "",
         "Architecture Docker",
@@ -40,20 +40,28 @@ def make_pdf(path: Path) -> None:
         "GET /animaux/{id} et POST /mouvements.",
         "Idempotency-Key combinee a $setOnInsert et a une cle unique.",
         "",
+        "Interface web",
+        "Interface servie par FastAPI sur /app/.",
+        "Elle donne acces aux requetes fonctionnelles Q1 a Q8.",
+        "",
         "Experience de panne E4",
-        "Executer docker stop mongo2, mesurer l'API, puis docker start mongo2.",
-        "Conserver rs.status(), les journaux Docker et les temps observes.",
-        "Les resultats numeriques doivent etre produits avec Docker actif.",
+        "Le 3 decembre 2026, mongo2 secondaire a ete arrete.",
+        "Pendant la panne, mongo1 est reste PRIMARY et mongo3 SECONDARY.",
+        "Apres redemarrage, les trois membres etaient sains apres 10 secondes.",
+        "GET /animaux/A000001 a repondu apres le retablissement.",
+        "La continuite exacte de l'API pendant la panne n'a pas ete mesuree.",
         "",
         "Index E8",
-        "Mesurer explain executionStats avant et apres createIndex eleveur_id.",
+        "Recherche E0001 : 18 resultats avant et apres index.",
+        "Documents examines : 100000 avant, 18 apres; cles : 0 puis 18.",
+        "Temps observe : 2055 ms avant, 5 ms apres (une execution).",
         "",
         "Aggregation E6",
         "scripts/mongo_analytics.js groupe les animaux par eleveur_id.",
         "",
         "Conclusion",
-        "Le code MongoDB, Docker, FastAPI et les scripts sont disponibles.",
-        "Les preuves experimentales E4/E8 restent a mesurer sur le cluster.",
+        "Le code MongoDB, Docker, FastAPI, les scripts et l'interface sont disponibles.",
+        "E4 et E8 ont ete executes sur le cluster et le jeu de donnees final.",
     ]
 
     commands = []
@@ -62,7 +70,7 @@ def make_pdf(path: Path) -> None:
     commands.append("(VigiBetail - Rapport du membre 1) Tj")
     commands.append("ET")
     y = 740
-    commands.append("BT /F1 10 Tf 50 740 Td")
+    commands.append("BT /F1 10 Tf 50 740 Td 16 TL")
     for index, line in enumerate(lines[1:], start=1):
         if index == 1:
             continue
@@ -130,9 +138,10 @@ def make_pptx(path: Path) -> None:
         ("Modele MongoDB", "animaux\neleveurs\noutbox\nIdentifiants fonctionnels communs"),
         ("Cluster a trois noeuds", "mongo1 : 27017\nmongo2 : 27018\nmongo3 : 27019\nReplica set rs0"),
         ("API FastAPI", "GET /animaux/{id}\nPOST /mouvements\nIdempotency-Key\nSetOnInsert avec cle unique"),
-        ("Experience de panne E4", "docker stop mongo2\ndocker start mongo2\nObserver rs.status()\nMesurer la continuite"),
-        ("Index MongoDB E8", "Explain executionStats avant\ncreateIndex eleveur_id\nExplain executionStats apres"),
-        ("Aggregation E6 et conclusion", "Compter les animaux par eleveur\nMongoDB : persistance et analyse\nMesures experimentales a completer"),
+        ("Interface web", "Interface servie sur /app/\nRequêtes fonctionnelles Q1 à Q8\nConsultation et déclaration de mouvements"),
+        ("Experience de panne E4", "mongo2 secondaire arrete\nmongo1 reste PRIMARY\nApres redemarrage : 3 membres sains\nGET API reussi apres retablissement"),
+        ("Index MongoDB E8", "nReturned : 18 avant/apres\nDocuments examines : 100000 -> 18\nCles examinees : 0 -> 18\nTemps observe : 2055 ms -> 5 ms"),
+        ("Aggregation E6 et conclusion", "Compter les animaux par eleveur\nMongoDB : persistance et analyse\nE4 et E8 mesures sur le cluster"),
     ]
 
     content_types = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>']

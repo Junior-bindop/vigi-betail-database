@@ -12,12 +12,12 @@ endobj
 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
 endobj
 5 0 obj
-<< /Length 1540 >>
+<< /Length 1968 >>
 stream
 BT /F1 18 Tf 50 770 Td
 (VigiBetail - Rapport du membre 1) Tj
 ET
-BT /F1 10 Tf 50 740 Td
+BT /F1 10 Tf 50 740 Td 16 TL
 () Tj
 T*
 (Responsabilite : MongoDB, Docker, API FastAPI, indexation et analyse) Tj
@@ -36,7 +36,7 @@ T*
 T*
 (Modele MongoDB) Tj
 T*
-(Collections : animaux, eleveurs et outbox.) Tj
+(Collections : animaux, eleveurs, marches, mouvements et outbox.) Tj
 T*
 (Les identifiants fonctionnels permettent la relation avec Neo4j.) Tj
 T*
@@ -58,19 +58,35 @@ T*
 T*
 () Tj
 T*
+(Interface web) Tj
+T*
+(Interface servie par FastAPI sur /app/.) Tj
+T*
+(Elle donne acces aux requetes fonctionnelles Q1 a Q8.) Tj
+T*
+() Tj
+T*
 (Experience de panne E4) Tj
 T*
-(Executer docker stop mongo2, mesurer l'API, puis docker start mongo2.) Tj
+(Le 3 decembre 2026, mongo2 secondaire a ete arrete.) Tj
 T*
-(Conserver rs.status\(\), les journaux Docker et les temps observes.) Tj
+(Pendant la panne, mongo1 est reste PRIMARY et mongo3 SECONDARY.) Tj
 T*
-(Les resultats numeriques doivent etre produits avec Docker actif.) Tj
+(Apres redemarrage, les trois membres etaient sains apres 10 secondes.) Tj
+T*
+(GET /animaux/A000001 a repondu apres le retablissement.) Tj
+T*
+(La continuite exacte de l'API pendant la panne n'a pas ete mesuree.) Tj
 T*
 () Tj
 T*
 (Index E8) Tj
 T*
-(Mesurer explain executionStats avant et apres createIndex eleveur_id.) Tj
+(Recherche E0001 : 18 resultats avant et apres index.) Tj
+T*
+(Documents examines : 100000 avant, 18 apres; cles : 0 puis 18.) Tj
+T*
+(Temps observe : 2055 ms avant, 5 ms apres \(une execution\).) Tj
 T*
 () Tj
 T*
@@ -82,9 +98,9 @@ T*
 T*
 (Conclusion) Tj
 T*
-(Le code MongoDB, Docker, FastAPI et les scripts sont disponibles.) Tj
+(Le code MongoDB, Docker, FastAPI, les scripts et l'interface sont disponibles.) Tj
 T*
-(Les preuves experimentales E4/E8 restent a mesurer sur le cluster.) Tj
+(E4 et E8 ont ete executes sur le cluster et le jeu de donnees final.) Tj
 T*
 ET
 endstream
@@ -100,5 +116,5 @@ xref
 trailer
 << /Size 6 /Root 1 0 R >>
 startxref
-1903
+2331
 %%EOF
