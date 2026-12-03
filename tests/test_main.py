@@ -1,8 +1,15 @@
 from types import SimpleNamespace
+from datetime import datetime, timezone
 
-from fastapi.testclient import TestClient
+import pytest
+from fastapi import HTTPException
 
-from src.main import app, get_database
+from src.main import (
+    MouvementCreate,
+    create_movement,
+    get_animal,
+    get_contacts_marche,
+)
 
 
 class FakeCollection:
@@ -37,68 +44,133 @@ class FakeDatabase:
         return self.collections[name]
 
 
-def make_client():
-    database = FakeDatabase()
-    app.dependency_overrides[get_database] = lambda: database
-    return TestClient(app), database
+def make_database():
+    return FakeDatabase()
 
 
 def test_get_animal_returns_record():
-    client, _database = make_client()
-    try:
-        response = client.get("/animaux/A001")
-        assert response.status_code == 200
-        assert response.json() == {"id": "A001", "nom": "Belle"}
-    finally:
-        app.dependency_overrides.clear()
+    database = make_database()
+
+    assert get_animal("A001", database=database) == {"id": "A001", "nom": "Belle"}
 
 
 def test_get_animal_returns_404_when_missing():
-    client, _database = make_client()
-    try:
-        response = client.get("/animaux/INEXISTANT")
-        assert response.status_code == 404
-    finally:
-        app.dependency_overrides.clear()
+    with pytest.raises(HTTPException) as error:
+        get_animal("INEXISTANT", database=make_database())
+
+    assert error.value.status_code == 404
+
+
+class FakeContactSession:
+    def __init__(self, driver):
+        self.driver = driver
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def run(self, query, **_parameters):
+        self.driver.query_count += 1
+        if "PASSE_PAR" in query:
+            return self.driver.contacts
+        return FakeSingleResult(self.driver.market)
+
+
+class FakeSingleResult:
+    def __init__(self, value):
+        self.value = value
+
+    def single(self):
+        return self.value
+
+
+class FakeContactDriver:
+    def __init__(self, contacts=None, market=None):
+        self.contacts = contacts or []
+        self.market = market
+        self.query_count = 0
+
+    def session(self):
+        return FakeContactSession(self)
+
+
+def test_get_market_contacts_serializes_neo4j_date_values():
+    response = get_contacts_marche(
+        "M001",
+        graph_driver=FakeContactDriver(
+            contacts=[
+                {
+                    "animal_id": "A000001",
+                    "espece": "Bovin",
+                    "statut_sanitaire": "SAIN",
+                    "date_passage": datetime(2026, 12, 1).date(),
+                }
+            ]
+        ),
+    )
+
+    assert response["total_contacts_trouves"] == 1
+    assert response["animaux"][0]["date_passage"] == "2026-12-01"
+
+
+def test_get_market_contacts_returns_404_for_unknown_market():
+    driver = FakeContactDriver()
+
+    with pytest.raises(HTTPException) as error:
+        get_contacts_marche("M404", graph_driver=driver)
+
+    assert error.value.status_code == 404
+    assert driver.query_count == 2
 
 
 def test_movement_idempotency_returns_existing_event():
-    client, database = make_client()
+    database = make_database()
     body = {
         "animal_id": "A001",
         "marche_id": "M01",
-        "date": "2026-11-30T10:00:00Z",
+        "date": datetime(2026, 11, 30, 10, tzinfo=timezone.utc),
         "eleveur_id": "E1",
     }
-    try:
-        first = client.post("/mouvements", json=body, headers={"Idempotency-Key": "req-1"})
-        second = client.post("/mouvements", json=body, headers={"Idempotency-Key": "req-1"})
+    movement = MouvementCreate(**body)
 
-        assert first.status_code == 202
-        assert second.status_code == 202
-        assert first.json()["created"] is True
-        assert second.json()["created"] is False
-        assert first.json()["mouvement_id"] == second.json()["mouvement_id"]
-        assert len(database["outbox"].documents) == 1
-    finally:
-        app.dependency_overrides.clear()
+    first = create_movement(movement, idempotency_key="req-1", database=database)
+    second = create_movement(movement, idempotency_key="req-1", database=database)
+
+    assert first["created"] is True
+    assert second["created"] is False
+    assert first["mouvement_id"] == second["mouvement_id"]
+    assert len(database["outbox"].documents) == 1
+
+
+def test_movement_idempotency_compares_mongo_utc_dates_correctly():
+    database = make_database()
+    movement = MouvementCreate(
+        animal_id="A001",
+        marche_id="M01",
+        date=datetime(2026, 11, 30, 10, tzinfo=timezone.utc),
+    )
+    first = create_movement(movement, idempotency_key="utc-date", database=database)
+    stored = database["outbox"].documents["utc-date"]
+    stored["date"] = stored["date"].replace(tzinfo=None)
+    second = create_movement(movement, idempotency_key="utc-date", database=database)
+
+    assert first["created"] is True
+    assert second["created"] is False
 
 
 def test_reusing_idempotency_key_with_different_body_conflicts():
-    client, _database = make_client()
-    headers = {"Idempotency-Key": "req-1"}
-    try:
-        client.post(
-            "/mouvements",
-            json={"animal_id": "A001", "marche_id": "M01", "date": "2026-11-30T10:00:00Z"},
-            headers=headers,
-        )
-        response = client.post(
-            "/mouvements",
-            json={"animal_id": "A001", "marche_id": "M02", "date": "2026-11-30T10:00:00Z"},
-            headers=headers,
-        )
+    database = make_database()
+    first = MouvementCreate(
+        animal_id="A001",
+        marche_id="M01",
+        date=datetime(2026, 11, 30, 10, tzinfo=timezone.utc),
+    )
+    conflicting = first.model_copy(update={"marche_id": "M02"})
+    create_movement(first, idempotency_key="req-1", database=database)
 
-        assert response.status_code == 409
-    finally:
-        app.dependency_overrides.clear()
+    with pytest.raises(HTTPException) as error:
+        create_movement(conflicting, idempotency_key="req-1", database=database)
+
+    assert error.value.status_code == 409

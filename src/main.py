@@ -1,4 +1,4 @@
-"""HTTP API for animal records and MongoDB's movement outbox."""
+"""HTTP API for MongoDB animal records and Neo4j movement contacts."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, status
+from neo4j import GraphDatabase
 from pydantic import BaseModel
 from pymongo import MongoClient
 from pymongo.collection import Collection
@@ -16,7 +17,11 @@ from pymongo.errors import DuplicateKeyError
 
 load_dotenv()
 
-app = FastAPI(title="VigiBétail API", version="0.1.0")
+app = FastAPI(
+    title="VigiBétail API",
+    description="API hybride MongoDB et Neo4j pour le suivi des animaux.",
+    version="1.0.0",
+)
 
 
 @lru_cache(maxsize=1)
@@ -29,6 +34,17 @@ def get_mongo_client() -> MongoClient:
 
 def get_database():
     return get_mongo_client()[os.getenv("MONGO_DB", "vigi_betail")]
+
+
+@lru_cache(maxsize=1)
+def get_neo4j_driver():
+    return GraphDatabase.driver(
+        os.getenv("NEO4J_URI", "bolt://localhost:7687"),
+        auth=(
+            os.getenv("NEO4J_USER", "neo4j"),
+            os.getenv("NEO4J_PASSWORD", "change-me-before-starting"),
+        ),
+    )
 
 
 class MouvementCreate(BaseModel):
@@ -45,11 +61,44 @@ def serialize_document(document: dict) -> dict:
     return result
 
 
+def same_movement_value(field: str, stored: object, requested: object) -> bool:
+    if (
+        field != "date"
+        or not isinstance(stored, datetime)
+        or not isinstance(requested, datetime)
+    ):
+        return stored == requested
+
+    stored_utc = (
+        stored.replace(tzinfo=timezone.utc)
+        if stored.tzinfo is None
+        else stored.astimezone(timezone.utc)
+    )
+    requested_utc = (
+        requested.replace(tzinfo=timezone.utc)
+        if requested.tzinfo is None
+        else requested.astimezone(timezone.utc)
+    )
+    return stored_utc == requested_utc
+
+
+@app.get("/")
+def root():
+    return {
+        "projet": "P03 - VigiBétail",
+        "statut": "API en ligne",
+        "documentation": "/docs",
+    }
+
+
 @app.get("/animaux/{animal_id}")
 def get_animal(animal_id: str, database=Depends(get_database)):
     animal = database["animaux"].find_one({"id": animal_id})
     if animal is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Animal introuvable")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Animal introuvable",
+        )
     return serialize_document(animal)
 
 
@@ -71,6 +120,7 @@ def create_movement(
         "cle_idempotence": idempotency_key,
         "statut": "pending",
         "created_at": datetime.now(timezone.utc),
+        "tentatives": 0,
     }
 
     try:
@@ -81,14 +131,19 @@ def create_movement(
         )
         created = result.upserted_id is not None
     except DuplicateKeyError:
-        # A concurrent request may win the unique-key upsert race.
         created = False
 
     existing = outbox.find_one({"cle_idempotence": idempotency_key})
     if existing is None:
-        raise HTTPException(status_code=503, detail="Événement non confirmé dans l’outbox")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Événement non confirmé dans l’outbox",
+        )
 
-    if any(existing.get(field) != value for field, value in payload.items()):
+    if any(
+        not same_movement_value(field, existing.get(field), value)
+        for field, value in payload.items()
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Cette clé d’idempotence est déjà associée à un autre mouvement",
@@ -101,83 +156,49 @@ def create_movement(
     }
 
 
-from fastapi import FastAPI, HTTPException
-from pymongo import MongoClient
-from neo4j import GraphDatabase
-import os
-
-app = FastAPI(
-    title="API VigiBétail — Surveillance des Épizooties",
-    description="API hybride MongoDB (fiches/documents) et Neo4j (graphe de contacts)",
-    version="1.0.0"
-)
-
-# 1. Connexion MongoDB (Géré principalement par Membre 1)
-MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017/?directConnection=true")
-mongo_client = MongoClient(MONGO_URI)
-mongo_db = mongo_client["vigibetail_db"]
-
-# 2. Connexion Neo4j (Géré par Membre 2)
-NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
-neo4j_driver = GraphDatabase.driver(NEO4J_URI, auth=("neo4j", "password"))
-
-@app.get("/")
-def racine():
-    return {
-        "projet": "P03 - VigiBétail",
-        "statut": "API en ligne",
-        "documentation": "/docs"
-    }
-
-# -------------------------------------------------------------
-# ROUTE BINDOP : Lecture fiche animal dans MongoDB
-# -------------------------------------------------------------
-@app.get("/animaux/{animal_id}")
-def get_animal(animal_id: str):
-    animal = mongo_db.animaux.find_one({"_id": animal_id}, {"_id": 0})
-    if not animal:
-        raise HTTPException(status_code=404, detail="Animal introuvable dans MongoDB")
-    return animal
-
-# -------------------------------------------------------------
-# ROUTE BILE : Traçage de contacts dans Neo4j
-# -------------------------------------------------------------
 @app.get("/marches/{marche_id}/contacts")
-def get_contacts_marche(marche_id: str):
-    """
-    Exigence E2 / Q1 & Q2 : Retrouve tous les animaux ayant transité par un marché
-    et identifie ceux en contact potentiel avec des animaux infectés.
-    """
+def get_contacts_marche(
+    marche_id: str,
+    graph_driver=Depends(get_neo4j_driver),
+):
     query = """
     MATCH (a:Animal)-[r:PASSE_PAR]->(m:Marche {id: $m_id})
-    RETURN a.id AS animal_id, 
-           a.espece AS espece, 
-           a.statut AS statut_sanitaire, 
+    RETURN a.id AS animal_id,
+           a.espece AS espece,
+           a.statut AS statut_sanitaire,
            r.date AS date_passage
     ORDER BY r.date DESC
     LIMIT 100
     """
-    
-    contacts = []
-    with neo4j_driver.session() as session:
-        result = session.run(query, m_id=marche_id)
-        for record in result:
-            contacts.append({
+    with graph_driver.session() as session:
+        contacts = [
+            {
                 "animal_id": record["animal_id"],
                 "espece": record["espece"],
                 "statut_sanitaire": record["statut_sanitaire"],
-                "date_passage": record["date_passage"]
-            })
+                "date_passage": (
+                    str(record["date_passage"])
+                    if record["date_passage"] is not None
+                    else None
+                ),
+            }
+            for record in session.run(query, m_id=marche_id)
+        ]
 
     if not contacts:
-        # Vérifier si le marché existe
-        with neo4j_driver.session() as session:
-            marche_existe = session.run("MATCH (m:Marche {id: $m_id}) RETURN m", m_id=marche_id).single()
-        if not marche_existe:
-            raise HTTPException(status_code=404, detail=f"Marché {marche_id} introuvable")
+        with graph_driver.session() as session:
+            market = session.run(
+                "MATCH (m:Marche {id: $m_id}) RETURN m.id AS id",
+                m_id=marche_id,
+            ).single()
+        if market is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Marché {marche_id} introuvable",
+            )
 
     return {
         "marche_id": marche_id,
         "total_contacts_trouves": len(contacts),
-        "animaux": contacts
+        "animaux": contacts,
     }

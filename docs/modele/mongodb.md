@@ -17,7 +17,7 @@ Une fiche courante par animal. Les mouvements ne sont pas imbriqués dans la fic
 }
 ```
 
-Index : `id` unique et `eleveur_id` pour les recherches par éleveur.
+Index : `id` unique et `eleveur_id` pour les recherches par éleveur. `id` est présent dans le document en plus de `_id` afin de conserver le même identifiant fonctionnel que Neo4j et que l'API.
 
 ## `eleveurs`
 
@@ -47,11 +47,16 @@ Index : `id` unique.
   "date": "2026-11-30T10:00:00Z",
   "eleveur_id": "E1",
   "statut": "pending",
-  "created_at": "2026-11-30T10:01:00Z"
+  "created_at": "2026-11-30T10:01:00Z",
+  "tentatives": 0
 }
 ```
 
-Index : `cle_idempotence` unique et `statut` pour récupérer les événements en attente. Le document est marqué `processed` après confirmation de l’écriture dans Neo4j. L’écriture dans les deux bases n’est jamais effectuée dans une même transaction distribuée.
+Index : `cle_idempotence` unique et (`statut`, `created_at`) pour récupérer les événements en attente. Les états sont en minuscules (`pending`, `processed`). Le document est marqué `processed` après confirmation de l’écriture dans Neo4j. En cas d'échec, le worker conserve l'événement `pending`, enregistre l'erreur et planifie une nouvelle tentative. L’écriture dans les deux bases n’est jamais effectuée dans une même transaction distribuée.
+
+## `marches` et `mouvements`
+
+Le générateur crée les documents des marchés et les mouvements historiques dans ces collections. Chaque mouvement contient `mouvement_id`, `cle_idempotence`, `animal_id`, `marche_id` et `date`. Les événements créés par l'API restent dans `outbox`; le worker les recopie dans Neo4j.
 
 ## Requêtes MongoDB
 
@@ -62,6 +67,12 @@ db.animaux.find({ eleveur_id: "E1" })
 // Q7 : nombre d’animaux par éleveur
 db.animaux.aggregate([
   { $group: { _id: "$eleveur_id", nombre_animaux: { $sum: 1 } } },
+  { $sort: { _id: 1 } }
+])
+
+// Q8 : nombre de mouvements par marché
+db.mouvements.aggregate([
+  { $group: { _id: "$marche_id", nombre_mouvements: { $sum: 1 } } },
   { $sort: { _id: 1 } }
 ])
 ```

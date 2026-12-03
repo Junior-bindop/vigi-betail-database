@@ -1,34 +1,66 @@
-// =====================================================================
-// PROJET P03 VigiBétail — Requêtes Neo4j Cypher
-// Bilé : Neo4j & Données
-// =====================================================================
+:param fenetre_jours => 1;
+:param marche_id => "M001";
+:param animal_id => "A000001";
+:param date_debut => "2026-01-01";
+:param date_fin => "2026-12-31";
 
-// Q1 (Exigée Jalon 1) : Lister tous les animaux passés sur le marché 'M01'
-MATCH (a:Animal)-[:PASSE_PAR]->(m:Marche {id: "M01"})
-RETURN a;
+// Q1 : lister les animaux ayant visité un marché donné.
+MATCH (a:Animal)-[:PASSE_PAR]->(m:Marche {id: $marche_id})
+RETURN DISTINCT a.id AS animal_id, a.espece AS espece, a.statut AS statut
+ORDER BY animal_id;
 
-// Variante avec filtre sur la date du jour du marché :
-MATCH (a:Animal)-[r:PASSE_PAR]->(m:Marche {id: "M01"})
-WHERE r.date = "2026-11-01"
-RETURN a.id AS animal_id, a.espece AS espece, a.statut AS statut;
+// Q2 : animaux exposés à un animal infecté au même marché.
+// La fenêtre d'exposition est un paramètre métier, exprimé en jours.
+MATCH (sick:Animal {statut: "INFECTE"})-[sickVisit:PASSE_PAR]->(m:Marche)
+MATCH (exposed:Animal)-[exposedVisit:PASSE_PAR]->(m)
+WHERE exposed.id <> sick.id
+  AND date(exposedVisit.date) >= date(sickVisit.date)
+  AND date(exposedVisit.date) <= date(sickVisit.date) + duration({days: $fenetre_jours})
+RETURN DISTINCT sick.id AS animal_infecte,
+       exposed.id AS animal_expose,
+       m.id AS marche_id,
+       sickVisit.date AS date_visite
+ORDER BY animal_infecte, animal_expose;
 
-// =====================================================================
-// PHASE 4 : Traitements Analytiques (Exigence E6 / Membre 2)
-// =====================================================================
+// Q3 : historique chronologique des mouvements d'un animal.
+MATCH (a:Animal {id: $animal_id})-[r:PASSE_PAR]->(m:Marche)
+RETURN a.id AS animal_id,
+       m.id AS marche_id,
+       r.date AS date,
+       r.mouvement_id AS mouvement_id,
+       r.key AS cle_idempotence
+ORDER BY date;
 
-// Q_ANALYTIQUE_1 : Comptage des mouvements par marché (Warm Cache ~626 ms)
-MATCH (a:Animal)-[r:PASSE_PAR]->(m:Marche)
-RETURN m.id AS code_marche, 
-       m.nom AS nom_marche, 
-       m.region AS region, 
+// Q4 : animaux exposés à un animal infecté connu.
+MATCH (sick:Animal {id: $animal_id, statut: "INFECTE"})-[sickVisit:PASSE_PAR]->(m:Marche)
+MATCH (exposed:Animal)-[exposedVisit:PASSE_PAR]->(m)
+WHERE exposed.id <> sick.id
+  AND date(exposedVisit.date) >= date(sickVisit.date)
+  AND date(exposedVisit.date) <= date(sickVisit.date) + duration({days: $fenetre_jours})
+RETURN DISTINCT exposed.id AS animal_expose,
+       m.id AS marche_id,
+       sickVisit.date AS date_visite
+ORDER BY animal_expose;
+
+// Q5 : nombre de visites d'un marché dans un intervalle inclusif.
+MATCH (:Animal)-[r:PASSE_PAR]->(m:Marche {id: $marche_id})
+WHERE date(r.date) >= date($date_debut)
+  AND date(r.date) <= date($date_fin)
+RETURN m.id AS marche_id, count(r) AS nombre_visites;
+
+// Analyse E6 : marchés ayant reçu le plus de mouvements.
+MATCH (:Animal)-[r:PASSE_PAR]->(m:Marche)
+RETURN m.id AS code_marche,
+       m.nom AS nom_marche,
+       m.region AS region,
        count(r) AS total_mouvements
 ORDER BY total_mouvements DESC
 LIMIT 10;
 
-// Q_ANALYTIQUE_2 : Marchés super-propagateurs avec bêtes infectées (Warm Cache ~716 ms)
-MATCH (a:Animal {statut: 'INFECTE'})-[r:PASSE_PAR]->(m:Marche)
-RETURN m.id AS code_marche, 
-       m.nom AS nom_marche, 
-       count(a) AS total_animaux_infectes
+// Analyse E6 : marchés avec le plus de passages d'animaux infectés.
+MATCH (a:Animal {statut: "INFECTE"})-[r:PASSE_PAR]->(m:Marche)
+RETURN m.id AS code_marche,
+       m.nom AS nom_marche,
+       count(DISTINCT a) AS total_animaux_infectes
 ORDER BY total_animaux_infectes DESC
 LIMIT 5;

@@ -1,83 +1,146 @@
-import time
+"""Synchronize pending MongoDB movement events to Neo4j."""
+
+from __future__ import annotations
+
+import logging
 import os
-from pymongo import MongoClient
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from dotenv import load_dotenv
 from neo4j import GraphDatabase
+from pymongo import MongoClient
+from pymongo.collection import Collection
 
-# 1. Connexions aux deux bases
-MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017/?directConnection=true")
-mongo_client = MongoClient(MONGO_URI)
-mongo_db = mongo_client["vigibetail_db"]
-outbox_col = mongo_db["outbox"]
+load_dotenv()
 
-NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
-neo4j_driver = GraphDatabase.driver(NEO4J_URI, auth=("neo4j", "password"))
+logger = logging.getLogger(__name__)
+POLL_INTERVAL_SECONDS = 2
+BATCH_SIZE = 50
 
-def synchroniser_evenement(session, evt):
-    """
-    Traite un événement de l'Outbox et le synchronise dans Neo4j.
-    Utilise MERGE pour garantir l'idempotence (Exigence E5).
-    """
-    payload = evt.get("payload", {})
+SYNC_MOVEMENT_QUERY = """
+MERGE (a:Animal {id: $animal_id})
+MERGE (m:Marche {id: $marche_id})
+MERGE (a)-[r:PASSE_PAR {key: $key}]->(m)
+ON CREATE SET r.date = $date, r.mouvement_id = $mouvement_id
+RETURN a.id AS animal, m.id AS marche
+"""
+
+
+def _movement_payload(event: dict[str, Any]) -> dict[str, Any]:
+    payload = event.get("payload", event)
     animal_id = payload.get("animal_id")
     marche_id = payload.get("marche_id")
-    date_mvt = payload.get("date")
-    cle_idempotence = evt.get("cle_idempotence")
+    key = event.get("cle_idempotence") or payload.get("cle_idempotence")
+    movement_date = payload.get("date")
 
-    query = """
-    MERGE (a:Animal {id: $a_id})
-    MERGE (m:Marche {id: $m_id})
-    MERGE (a)-[r:PASSE_PAR {key: $key}]->(m)
-    ON CREATE SET r.date = $date
-    RETURN a.id AS animal, m.id AS marche
-    """
-    session.run(query, a_id=animal_id, m_id=marche_id, key=cle_idempotence, date=date_mvt)
+    if not all((animal_id, marche_id, key, movement_date)):
+        raise ValueError("Événement incomplet : animal_id, marche_id, date et cle_idempotence sont requis")
 
-def run_worker():
-    print("=" * 60)
-    print(" [WORKER OUTBOX] Démarré et en écoute...")
-    print(" Surveillance de la collection 'outbox' dans MongoDB...")
-    print("=" * 60)
+    if isinstance(movement_date, datetime):
+        movement_date = movement_date.isoformat()
+    elif not isinstance(movement_date, str):
+        raise ValueError("La date de mouvement doit être une chaîne ou un datetime")
 
-    while True:
+    return {
+        "animal_id": animal_id,
+        "marche_id": marche_id,
+        "date": movement_date,
+        "key": key,
+        "mouvement_id": event.get("mouvement_id") or payload.get("mouvement_id"),
+    }
+
+
+def synchronize_event(graph_driver: Any, event: dict[str, Any]) -> None:
+    payload = _movement_payload(event)
+    with graph_driver.session() as session:
+        result = session.run(SYNC_MOVEMENT_QUERY, **payload)
+        result.consume()
+
+
+def process_pending_events(
+    outbox: Collection,
+    graph_driver: Any,
+    batch_size: int = BATCH_SIZE,
+) -> tuple[int, int]:
+    now = datetime.now(timezone.utc)
+    pending = outbox.find(
+        {
+            "statut": "pending",
+            "$or": [
+                {"next_attempt_at": {"$exists": False}},
+                {"next_attempt_at": {"$lte": now}},
+            ],
+        }
+    ).limit(batch_size)
+
+    processed = 0
+    failed = 0
+    for event in pending:
+        event_id = event["_id"]
         try:
-            # 1. Récupérer jusqu'à 50 événements en attente
-            evenements = list(outbox_col.find({"statut": "PENDING"}).limit(50))
+            synchronize_event(graph_driver, event)
+        except Exception as error:
+            failed += 1
+            attempts = event.get("tentatives", 0) + 1
+            retry_delay = min(2**attempts, 60)
+            logger.exception("Échec de synchronisation de l'événement %s", event_id)
+            outbox.update_one(
+                {"_id": event_id},
+                {
+                    "$set": {
+                        "derniere_erreur": str(error),
+                        "next_attempt_at": now + timedelta(seconds=retry_delay),
+                    },
+                    "$inc": {"tentatives": 1},
+                },
+            )
+            continue
 
-            if not evenements:
-                time.sleep(2)  # Pause pour ne pas saturer le processeur
-                continue
+        outbox.update_one(
+            {"_id": event_id},
+            {
+                "$set": {"statut": "processed", "traite_a": now},
+                "$unset": {"derniere_erreur": "", "next_attempt_at": ""},
+            },
+        )
+        processed += 1
+        logger.info("Mouvement synchronisé : %s", event.get("cle_idempotence", event_id))
 
-            print(f"\n-> {len(evenements)} nouvel(s) événement(s) détecté(s) dans l'Outbox !")
+    return processed, failed
 
-            with neo4j_driver.session() as session:
-                for evt in evenements:
-                    cle = evt.get("cle_idempotence", str(evt["_id"]))
-                    try:
-                        # Synchronisation vers Neo4j
-                        synchroniser_evenement(session, evt)
 
-                        # Mise à jour du statut dans MongoDB
-                        outbox_col.update_one(
-                            {"_id": evt["_id"]},
-                            {
-                                "$set": {
-                                    "statut": "PROCESSED",
-                                    "traite_a": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                                }
-                            }
-                        )
-                        print(f"    Mouvement synchronisé avec succès : {cle}")
+def run_worker() -> None:
+    mongo_client = MongoClient(
+        os.getenv("MONGO_URI", "mongodb://localhost:27017/?directConnection=true"),
+        serverSelectionTimeoutMS=3000,
+    )
+    database = mongo_client[os.getenv("MONGO_DB", "vigi_betail")]
+    outbox: Collection = database["outbox"]
+    outbox.create_index([("statut", 1), ("created_at", 1)])
 
-                    except Exception as err:
-                        print(f"   [ERREUR] Échec sur l'événement {cle} : {err}")
-                        outbox_col.update_one(
-                            {"_id": evt["_id"]},
-                            {"$set": {"statut": "FAILED", "erreur": str(err)}}
-                        )
+    graph_driver = GraphDatabase.driver(
+        os.getenv("NEO4J_URI", "bolt://localhost:7687"),
+        auth=(
+            os.getenv("NEO4J_USER", "neo4j"),
+            os.getenv("NEO4J_PASSWORD", "change-me-before-starting"),
+        ),
+    )
 
-        except Exception as e:
-            print(f"[ERREUR GLOBALE WORKER] : {e}")
-            time.sleep(5)
+    logger.info("Worker outbox démarré ; base MongoDB : %s", database.name)
+    try:
+        while True:
+            try:
+                process_pending_events(outbox, graph_driver)
+            except Exception:
+                logger.exception("Erreur lors de la lecture de l'outbox")
+            time.sleep(POLL_INTERVAL_SECONDS)
+    finally:
+        graph_driver.close()
+        mongo_client.close()
+
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
     run_worker()
